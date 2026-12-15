@@ -1,0 +1,42 @@
+name: Game updates
+
+on:
+  schedule:
+    - cron: "7 * * * *"   # every hour at :07 (UTC)
+  workflow_dispatch:       # lets you run it by hand from the Actions tab
+
+permissions:
+  contents: write          # needed to save state.json
+
+concurrency:
+  group: game-updates
+  cancel-in-progress: false
+
+jobs:
+  post-updates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check Steam and post new announcements
+        env:
+          WEBHOOK_F1: ${{ secrets.WEBHOOK_F1 }}
+          WEBHOOK_LMU: ${{ secrets.WEBHOOK_LMU }}
+          WEBHOOK_ACC: ${{ secrets.WEBHOOK_ACC }}
+          WEBHOOK_AC_EVO: ${{ secrets.WEBHOOK_AC_EVO }}
+          WEBHOOK_AC_RALLY: ${{ secrets.WEBHOOK_AC_RALLY }}
+          AVATAR_F1: ${{ vars.AVATAR_F1 }}
+          AVATAR_LMU: ${{ vars.AVATAR_LMU }}
+          AVATAR_ACC: ${{ vars.AVATAR_ACC }}
+          AVATAR_AC_EVO: ${{ vars.AVATAR_AC_EVO }}
+          AVATAR_AC_RALLY: ${{ vars.AVATAR_AC_RALLY }}
+        run: python discord_game_updates.py
+      - name: Save state
+        if: always()
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add state.json
+          git diff --cached --quiet || (git commit -m "Update posted-news state" && git push)

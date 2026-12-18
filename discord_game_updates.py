@@ -32,7 +32,8 @@ MAX_NEW_PER_RUN = 5       # per game, so a long gap can't flood the channel
 MAX_DESCRIPTION = 1000    # characters of the announcement shown in the embed
 PATCH_NOTES_ONLY = False  # True = skip events/sales and post only posts Steam tags as patch notes
 
-# webhook_env = name of the environment variable (GitHub secret) holding that channel's webhook URL
+# webhook_env = name of the environment variable (GitHub secret) holding that channel's webhook URL.
+# To post to more than one server, add WEBHOOK_X_2, WEBHOOK_X_3, ... (e.g. WEBHOOK_LMU_2) for the extra servers.
 GAMES = {
     "f1":       {"name": "F1 25",                 "appid": 3059520, "webhook_env": "WEBHOOK_F1",       "username": "F1 Updates",       "color": 0xE10600},
     "lmu":      {"name": "Le Mans Ultimate",      "appid": 2399420, "webhook_env": "WEBHOOK_LMU",      "username": "LMU Updates",      "color": 0x1E5AA8},
@@ -123,36 +124,53 @@ def build_payload(key, game, item):
     return payload
 
 
-def process_game(key, game, state, dry_run):
-    webhook = os.environ.get(game["webhook_env"])
-    if not webhook and not dry_run:
-        print(f"[{key}] skipped: {game['webhook_env']} is not set")
-        return
-    items = fetch_news(game["appid"])
+_news_cache = {}
+
+
+def get_news(appid):
+    if appid not in _news_cache:
+        _news_cache[appid] = fetch_news(appid)
+    return list(_news_cache[appid])
+
+
+def webhook_targets(game):
+    """Server 1 uses WEBHOOK_X, extra servers use WEBHOOK_X_2, WEBHOOK_X_3, and so on."""
+    found = []
+    for number in range(1, 10):
+        name = game["webhook_env"] if number == 1 else f"{game['webhook_env']}_{number}"
+        if os.environ.get(name):
+            found.append((number, name))
+    return found
+
+
+def process_target(key, game, state, dry_run, number, env_name):
+    label = key if number == 1 else f"{key}#{number}"  # each server keeps its own state
+    webhook = os.environ.get(env_name) if env_name else None
+    items = get_news(game["appid"])
     if PATCH_NOTES_ONLY:
         items = [i for i in items if "patchnotes" in (i.get("tags") or [])]
     if not items:
-        print(f"[{key}] no announcements found")
+        print(f"[{label}] no announcements found")
         return
     items.sort(key=lambda i: i["date"])
-    game_state = state.setdefault(key, {})
+    game_state = state.setdefault(label, {})
     last_date = game_state.get("last_date")
     seen = game_state.get("gids", [])
     if last_date is None:
-        to_post = items[-1:]  # first run: just the most recent announcement
+        to_post = items[-1:]  # first run for this server: just the most recent announcement
     else:
         to_post = [i for i in items if i["date"] > last_date and i["gid"] not in seen][:MAX_NEW_PER_RUN]
     if not to_post:
-        print(f"[{key}] nothing new")
+        print(f"[{label}] nothing new")
         return
     for item in to_post:
         payload = build_payload(key, game, item)
         if dry_run:
-            print(f"[{key}] would post: {item['title']}")
+            print(f"[{label}] would post: {item['title']}")
             print(json.dumps(payload, indent=2, ensure_ascii=False))
             continue
         post_webhook(webhook, payload)
-        print(f"[{key}] posted: {item['title']}")
+        print(f"[{label}] posted: {item['title']}")
         game_state["last_date"] = item["date"]
         game_state["gids"] = (seen + [item["gid"]])[-20:]
         seen = game_state["gids"]
@@ -173,13 +191,22 @@ def main():
     state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
     failed = False
     for key in keys:
-        try:
-            process_game(key, GAMES[key], state, args.dry_run)
-        except Exception as err:  # keep going so one broken game doesn't block the rest
-            failed = True
-            print(f"[{key}] error: {type(err).__name__}: {err}")
-        if not args.dry_run:
-            STATE_FILE.write_text(json.dumps(state, indent=2))
+        game = GAMES[key]
+        targets = webhook_targets(game)
+        if not targets:
+            if args.dry_run:
+                targets = [(1, None)]
+            else:
+                print(f"[{key}] skipped: {game['webhook_env']} is not set")
+                continue
+        for number, env_name in targets:
+            try:
+                process_target(key, game, state, args.dry_run, number, env_name)
+            except Exception as err:  # keep going so one broken server doesn't block the rest
+                failed = True
+                print(f"[{key}] error: {type(err).__name__}: {err}")
+            if not args.dry_run:
+                STATE_FILE.write_text(json.dumps(state, indent=2))
     sys.exit(1 if failed else 0)
 
 
